@@ -1,0 +1,59 @@
+# sentinel run examples/sentinel.yaml --dry-run
+state_file: sentinel-state.json   # relative to this file; must be writable, or sentinel refuses to start
+status_port: 8787                 # GET http://127.0.0.1:8787/status ; null turns it off
+status_host: 127.0.0.1
+
+defaults:
+  interval: 30s
+  timeout: 10s
+  thresholds: {degraded_after: 1, failing_after: 3, recover_after: 2}
+
+alerts:
+  schedule: [15m, 1h, 4h, 16h]    # gap after alert 1, 2, 3, 4 of a streak
+  cap: 24h                        # every later gap
+  quiet_reset: 48h                # a key quiet this long starts a new streak
+
+notifiers:
+  - type: stdout
+  # - type: webhook
+  #   url: https://hooks.example.com/sentinel
+  # - type: telegram                # the token and chat id are read from the environment, never from here
+  #   token_env: SENTINEL_TELEGRAM_TOKEN
+  #   chat_env: SENTINEL_TELEGRAM_CHAT
+
+checks:
+  - id: api
+    type: http
+    url: http://127.0.0.1:8080/health
+    expect_status: 200
+    body_contains: ok
+    interval: 1m
+    restart:
+      command: systemctl restart api
+      max: 2          # restarts per window
+      window: 1h
+      cooldown: 10m   # wait after each restart before trying again
+
+  - id: db
+    type: tcp
+    host: 127.0.0.1
+    port: 5432
+
+  - id: worker
+    type: systemd
+    unit: queue-worker.service
+    restart: true     # systemctl restart queue-worker.service
+    # a unit that is "inactive" (stopped on request) is paused, not failing; set stopped_is_failure: true to change that
+
+  - id: export
+    type: file_fresh
+    path: /var/lib/app/export.csv
+    max_age: 2h
+    interval: 5m
+
+  - id: disk
+    type: command
+    # commands run without a shell; ask for one explicitly when you need pipes
+    command: ["sh", "-c", "test $(df --output=pcent / | tail -1 | tr -dc 0-9) -lt 90"]
+    interval: 5m
+    alert_on: degraded
