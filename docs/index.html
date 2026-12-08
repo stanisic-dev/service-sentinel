@@ -73,8 +73,10 @@
   .mk.future { opacity: .25; }
   .cursor { position: absolute; top: -2px; bottom: -2px; width: 2px; margin-left: -1px; background: var(--fg); pointer-events: none; }
   .axis { position: relative; height: 18px; font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
+  .axis { overflow: hidden; }
   .axis span { position: absolute; transform: translateX(-50%); white-space: nowrap; }
-  .axis span:first-child { transform: none; }
+  .axis span.first { transform: none; }
+  .axis span.last { transform: translateX(-100%); }
   .legend { display: flex; flex-wrap: wrap; gap: 6px 14px; font-size: 13px; color: var(--muted); margin-top: 12px; }
   .legend span { display: inline-flex; align-items: center; gap: 6px; }
   .legend i { display: inline-block; width: 16px; height: 10px; border-radius: 2px; }
@@ -130,7 +132,6 @@
     .player { grid-template-columns: 1fr; }
     .counts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .now { grid-template-columns: 1fr; }
-    .axis span:nth-child(even) { display: none; }
   }
   @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
 </style>
@@ -271,16 +272,31 @@ function buildLanes() {
     }
     html += `<div class="cursor"></div></div>`;
   }
-  html += `<div></div><div class="axis">`;
-  for (let t = 0; t <= D.end; t += 4 * 3600) html += `<span style="left:${pct(t)}">${fmt(t)}</span>`;
-  html += `</div>`;
+  html += `<div></div><div class="axis" id="axis"></div>`;
   box.innerHTML = html;
+  drawAxis();
+  new ResizeObserver(drawAxis).observe($("axis"));
   box.querySelectorAll(".track").forEach((tr) => {
     tr.addEventListener("click", (ev) => {
       const r = tr.getBoundingClientRect();
       setT(Math.round(((ev.clientX - r.left) / r.width) * D.end / 30) * 30);
     });
   });
+}
+
+// tick labels at least ~70 px apart; the step divides the recording so the last tick sits on its right edge
+function drawAxis() {
+  const ax = $("axis");
+  if (!ax) return;
+  const w = ax.clientWidth || 600;
+  const steps = [2, 4, 8, 16, 32].map((h) => h * 3600).filter((s) => D.end % s === 0);
+  const step = steps.find((s) => (w * s) / D.end >= 70) || steps[steps.length - 1];
+  let html = "";
+  for (let t = 0; t <= D.end; t += step) {
+    const cls = t === 0 ? "first" : t >= D.end ? "last" : "";
+    html += `<span class="${cls}" style="left:${pct(t)}">${fmt(t)}</span>`;
+  }
+  ax.innerHTML = html;
 }
 
 function stateAt(id, t) {
