@@ -1,0 +1,417 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>service-sentinel — replay of a recorded incident timeline</title>
+<link rel="icon" href="data:,">
+<meta name="description" content="A service watchdog replayed: five checks over 32 hours, state changes, alerts with escalating back-off, suppressed duplicates and guarded restarts, recorded from the real engine on a fake clock.">
+<style>
+  :root {
+    --bg: #ffffff; --fg: #1f2328; --muted: #59636e; --line: #d1d9e0; --soft: #f6f8fa;
+    --accent: #0969da; --good: #1a7f37; --bad: #cf222e; --warn: #9a6700; --violet: #8250df;
+    --ok-fill: #dafbe1; --deg-fill: #fff1c2; --fail-fill: #ffd8d3; --rec-fill: #ddf4ff; --pause-fill: #eaeef2;
+  }
+  :root[data-theme="dark"] {
+    --bg: #0d1117; --fg: #e6edf3; --muted: #9198a1; --line: #30363d; --soft: #151b23;
+    --accent: #4493f8; --good: #3fb950; --bad: #f85149; --warn: #d29922; --violet: #ab7df8;
+    --ok-fill: #12361f; --deg-fill: #3b2e0c; --fail-fill: #4a1614; --rec-fill: #0f2f52; --pause-fill: #262c36;
+  }
+  * { box-sizing: border-box; }
+  html { color-scheme: light; }
+  html[data-theme="dark"] { color-scheme: dark; }
+  body { margin: 0; background: var(--bg); color: var(--fg); font: 15px/1.55 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+  main { max-width: 1180px; margin: 0 auto; padding: 32px 20px 60px; }
+  h1 { font-size: 28px; margin: 0 0 6px; }
+  h2 { font-size: 18px; margin: 30px 0 6px; display: flex; align-items: center; gap: 8px; }
+  h2 svg { width: 18px; height: 18px; color: var(--muted); }
+  p.lead, p.sub { color: var(--muted); margin: 0 0 14px; max-width: 860px; }
+  a { color: var(--accent); }
+  code { font: 13px ui-monospace, SFMono-Regular, Menlo, monospace; background: var(--soft); border: 1px solid var(--line); border-radius: 4px; padding: 0 4px; }
+  .top { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: space-between; }
+  .toprow { display: flex; gap: 8px; flex-wrap: wrap; }
+  button, select { height: 36px; padding: 0 12px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--fg); font: inherit; font-size: 14px; }
+  button { cursor: pointer; display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+  button:hover { border-color: var(--accent); }
+  button[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); background: color-mix(in srgb, var(--accent) 8%, var(--bg)); }
+  button:focus-visible, select:focus-visible, input:focus-visible, a:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  button svg { width: 16px; height: 16px; flex: none; }
+  a.btn { display: inline-flex; align-items: center; gap: 6px; height: 36px; padding: 0 12px; border: 1px solid var(--line); border-radius: 6px; color: var(--fg); text-decoration: none; font-size: 14px; }
+  a.btn:hover { border-color: var(--accent); }
+  a.btn svg { width: 16px; height: 16px; }
+  .card { border: 1px solid var(--line); border-radius: 8px; background: var(--soft); padding: 14px; min-width: 0; }
+
+  .player { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 12px; align-items: center; }
+  .player .btns { display: flex; gap: 6px; }
+  .player .btns button { padding: 0 10px; }
+  .clock { font-variant-numeric: tabular-nums; font-weight: 600; white-space: nowrap; display: flex; align-items: center; gap: 6px; }
+  .clock svg { width: 16px; height: 16px; color: var(--muted); }
+  input[type="range"] { width: 100%; accent-color: var(--accent); margin: 0; }
+  .speed { display: flex; gap: 8px; align-items: center; font-size: 13px; color: var(--muted); flex-wrap: wrap; margin-top: 10px; }
+
+  .lanes { margin-top: 12px; display: grid; grid-template-columns: 150px minmax(0, 1fr); row-gap: 8px; column-gap: 12px; align-items: center; }
+  .lname { display: flex; align-items: center; gap: 8px; min-width: 0; }
+  .lname svg { width: 18px; height: 18px; flex: none; color: var(--muted); }
+  .lname b { font-size: 14px; }
+  .lname small { display: block; color: var(--muted); font-size: 11px; line-height: 1.2; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .lname > span { min-width: 0; }
+  .track { position: relative; height: 30px; border-radius: 6px; background: var(--bg); border: 1px solid var(--line); overflow: hidden; cursor: pointer; }
+  .seg { position: absolute; top: 0; bottom: 0; }
+  .seg.ok { background: var(--ok-fill); }
+  .seg.degraded { background: var(--deg-fill); box-shadow: inset 0 -3px 0 var(--warn); }
+  .seg.failing { background: var(--fail-fill); box-shadow: inset 0 -3px 0 var(--bad); }
+  .seg.recovered { background: var(--rec-fill); box-shadow: inset 0 -3px 0 var(--accent); }
+  .seg.paused { background: repeating-linear-gradient(135deg, var(--pause-fill) 0 5px, var(--bg) 5px 10px); box-shadow: inset 0 -3px 0 var(--muted); }
+  .seg.future { opacity: .28; }
+  .mk { position: absolute; top: 50%; width: 16px; height: 16px; margin: -8px 0 0 -8px; display: grid; place-items: center; border-radius: 50%; pointer-events: none; }
+  .mk svg { width: 12px; height: 12px; }
+  .mk.alert { background: var(--bad); color: #fff; }
+  .mk.recovered { background: var(--accent); color: #fff; }
+  .mk.suppressed { background: var(--bg); color: var(--muted); border: 1.5px dashed var(--muted); }
+  .mk.restart { background: var(--violet); color: #fff; border-radius: 4px; }
+  .mk.restart_blocked { background: var(--bg); color: var(--violet); border: 1.5px solid var(--violet); border-radius: 4px; }
+  .mk.future { opacity: .25; }
+  .cursor { position: absolute; top: -2px; bottom: -2px; width: 2px; margin-left: -1px; background: var(--fg); pointer-events: none; }
+  .axis { position: relative; height: 18px; font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
+  .axis span { position: absolute; transform: translateX(-50%); white-space: nowrap; }
+  .axis span:first-child { transform: none; }
+  .legend { display: flex; flex-wrap: wrap; gap: 6px 14px; font-size: 13px; color: var(--muted); margin-top: 12px; }
+  .legend span { display: inline-flex; align-items: center; gap: 6px; }
+  .legend i { display: inline-block; width: 16px; height: 10px; border-radius: 2px; }
+  .legend .mk { position: static; margin: 0; }
+
+  .now { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 10px; }
+  .st { border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; background: var(--bg); min-width: 0; }
+  .st h3 { margin: 0 0 6px; font-size: 14px; display: flex; align-items: center; gap: 6px; }
+  .st h3 svg { width: 16px; height: 16px; color: var(--muted); }
+  .st .d { font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
+  .pill { display: inline-flex; align-items: center; gap: 4px; padding: 1px 8px; border-radius: 10px; font-size: 12px; font-weight: 600; border: 1px solid; white-space: nowrap; }
+  .pill svg { width: 12px; height: 12px; }
+  .pill.ok { color: var(--good); border-color: color-mix(in srgb, var(--good) 45%, transparent); }
+  .pill.degraded { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 45%, transparent); }
+  .pill.failing { color: var(--bad); border-color: color-mix(in srgb, var(--bad) 45%, transparent); }
+  .pill.recovered { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 45%, transparent); }
+  .pill.paused { color: var(--muted); border-color: var(--line); }
+
+  .counts { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; margin-bottom: 12px; }
+  .count { border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; background: var(--bg); display: flex; align-items: center; gap: 10px; }
+  .count svg { width: 20px; height: 20px; flex: none; }
+  .count b { font-size: 20px; font-variant-numeric: tabular-nums; display: block; line-height: 1.1; }
+  .count small { color: var(--muted); font-size: 12px; }
+  .scroll { overflow-x: auto; }
+  table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; font-size: 13px; }
+  th, td { padding: 6px 8px; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+  th { font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); font-weight: 600; white-space: nowrap; }
+  th span { display: inline-flex; align-items: center; gap: 5px; }
+  th svg { width: 12px; height: 12px; }
+  td.t { white-space: nowrap; }
+  td.msg { color: var(--muted); min-width: 220px; }
+  tr.latest td { background: color-mix(in srgb, var(--accent) 9%, transparent); }
+  tr { cursor: pointer; }
+  tr:hover td { background: color-mix(in srgb, var(--accent) 6%, transparent); }
+  .tag { display: inline-flex; align-items: center; gap: 4px; padding: 1px 8px; border-radius: 10px; font-size: 12px; border: 1px solid var(--line); white-space: nowrap; }
+  .tag svg { width: 12px; height: 12px; }
+  .tag.alert, .tag.repeat { color: var(--bad); border-color: color-mix(in srgb, var(--bad) 45%, transparent); }
+  .tag.recovered { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 45%, transparent); }
+  .tag.suppressed { color: var(--muted); border-style: dashed; }
+  .tag.restart, .tag.restart_blocked { color: var(--violet); border-color: color-mix(in srgb, var(--violet) 45%, transparent); }
+  .tag.paused, .tag.resumed, .tag.transition { color: var(--muted); }
+  .empty { color: var(--muted); padding: 12px 8px; }
+  .steps { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; font-size: 13px; }
+  .steps .s { border: 1px solid var(--line); background: var(--bg); border-radius: 6px; padding: 3px 9px; font-variant-numeric: tabular-nums; }
+  .steps svg { width: 14px; height: 14px; color: var(--muted); }
+  .err { border-color: var(--bad); color: var(--bad); }
+  footer { margin-top: 34px; color: var(--muted); font-size: 13px; }
+  @media (max-width: 900px) { .now { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+  @media (max-width: 620px) {
+    main { padding: 22px 12px 40px; } h1 { font-size: 23px; }
+    .lanes { grid-template-columns: 76px minmax(0, 1fr); column-gap: 8px; }
+    .lname small { display: none; } .lname svg { display: none; }
+    .player { grid-template-columns: 1fr; }
+    .counts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .now { grid-template-columns: 1fr; }
+    .axis span:nth-child(even) { display: none; }
+  }
+  @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+</style>
+</head>
+<body>
+<main>
+  <div class="top">
+    <h1>service-sentinel</h1>
+    <div class="toprow">
+      <a class="btn" href="https://github.com/stanisic-dev/service-sentinel"><svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0 0 16 8c0-4.42-3.58-8-8-8z"/></svg><span>Source</span></a>
+      <button id="theme" type="button" aria-label="Toggle theme"><svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 1a7 7 0 1 0 0 14A7 7 0 0 0 8 1zm0 1.5v11a5.5 5.5 0 0 1 0-11z"/></svg><span>Theme</span></button>
+    </div>
+  </div>
+  <p class="lead">A replay of 32 hours of a small service fleet: an API that flaps, hangs and gets restarted, a worker stopped
+  for maintenance and later crashed, an export file that goes stale, a database blip and a disk that fills up.
+  The timeline was recorded by running the real <a href="https://github.com/stanisic-dev/service-sentinel">engine</a>
+  against a scripted fake world on a fake clock (<code>tools/record_demo.py</code>); this page only draws it.</p>
+
+  <div class="card">
+    <div class="player">
+      <div class="btns">
+        <button id="prev" type="button" aria-label="Previous event"><svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M3 2.5h1.5v11H3zM13 3.1v9.8a.6.6 0 0 1-.93.5L5.8 8.5a.6.6 0 0 1 0-1l6.27-4.9a.6.6 0 0 1 .93.5z"/></svg></button>
+        <button id="play" type="button" aria-label="Play"><svg id="playicon" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M4 2.7v10.6a.6.6 0 0 0 .92.5l8.2-5.3a.6.6 0 0 0 0-1L4.92 2.2a.6.6 0 0 0-.92.5z"/></svg><span id="playlabel">Play</span></button>
+        <button id="next" type="button" aria-label="Next event"><svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M11.5 2.5H13v11h-1.5zM3 3.1v9.8a.6.6 0 0 0 .93.5l6.27-4.9a.6.6 0 0 0 0-1L3.93 2.6A.6.6 0 0 0 3 3.1z"/></svg></button>
+      </div>
+      <input id="scrub" type="range" min="0" step="30" value="0" aria-label="Time in the recording">
+      <div class="clock"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="8" cy="8" r="6.2"/><path d="M8 4.6V8l2.4 1.6" stroke-linecap="round"/></svg><span id="clock">—</span></div>
+    </div>
+    <div class="speed" role="group" aria-label="Playback speed">
+      <span>Speed</span>
+      <button type="button" class="spd" data-speed="600" aria-pressed="false">10 min/s</button>
+      <button type="button" class="spd" data-speed="1800" aria-pressed="true">30 min/s</button>
+      <button type="button" class="spd" data-speed="7200" aria-pressed="false">2 h/s</button>
+    </div>
+
+    <div class="lanes" id="lanes"></div>
+    <div class="legend">
+      <span><i style="background:var(--ok-fill);border:1px solid var(--good)"></i>ok</span>
+      <span><i style="background:var(--deg-fill);border:1px solid var(--warn)"></i>degraded</span>
+      <span><i style="background:var(--fail-fill);border:1px solid var(--bad)"></i>failing</span>
+      <span><i style="background:var(--rec-fill);border:1px solid var(--accent)"></i>recovered</span>
+      <span><i style="background:repeating-linear-gradient(135deg,var(--pause-fill) 0 3px,var(--bg) 3px 6px);border:1px solid var(--muted)"></i>stopped on request</span>
+      <span><b class="mk alert" id="lg-alert"></b>alert sent</span>
+      <span><b class="mk suppressed" id="lg-sup"></b>suppressed duplicate</span>
+      <span><b class="mk recovered" id="lg-rec"></b>recovered message</span>
+      <span><b class="mk restart" id="lg-rst"></b>restart</span>
+      <span><b class="mk restart_blocked" id="lg-blk"></b>restart blocked</span>
+    </div>
+  </div>
+
+  <h2><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M1.5 8h3l2-5 3 10 2-5h3" stroke-linecap="round" stroke-linejoin="round"/></svg>State at this moment</h2>
+  <div class="now" id="now"></div>
+
+  <h2><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M8 1.8a4 4 0 0 0-4 4v2.6L2.6 11h10.8L12 8.4V5.8a4 4 0 0 0-4-4zM6.4 13.2a1.7 1.7 0 0 0 3.2 0"/></svg>Alert log</h2>
+  <p class="sub">Every alert decision up to the cursor. The cooldown key is only <code>check:state</code>; while it is cooling
+  down, a new incident on the same check is logged as suppressed instead of sent. Click a row to jump there.</p>
+  <div class="counts" id="counts"></div>
+  <div class="speed" role="group" aria-label="Log filter" style="margin:0 0 10px">
+    <span>Show</span>
+    <button type="button" class="flt" data-f="alerts" aria-pressed="true">Alerts and actions</button>
+    <button type="button" class="flt" data-f="all" aria-pressed="false">Everything</button>
+  </div>
+  <div class="card scroll"><table id="log"></table></div>
+
+  <h2><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M2 12.5 6 8l3 2.5 5-6" stroke-linecap="round" stroke-linejoin="round"/></svg>Back-off schedule</h2>
+  <p class="sub">Gap after each alert in a streak, per key. The streak resets once the key has been quiet for 48 hours.</p>
+  <div class="steps" id="steps"></div>
+
+  <footer>Synthetic scenario, recorded deterministically; CI re-records it and fails if this file is out of date.
+  MIT licensed. Light and dark theme; add <code>#theme=dark</code> or <code>#t=12:07</code> to the URL.</footer>
+</main>
+
+<script type="module">
+const $ = (id) => document.getElementById(id);
+const root = document.documentElement;
+const hashTheme = (location.hash.match(/theme=(dark|light)/) || [])[1];
+root.dataset.theme = hashTheme || localStorage.getItem("ss-theme") || (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+$("theme").onclick = () => { root.dataset.theme = root.dataset.theme === "dark" ? "light" : "dark"; localStorage.setItem("ss-theme", root.dataset.theme); };
+
+const svg = (body, extra = "") => `<svg viewBox="0 0 16 16" ${extra} aria-hidden="true">${body}</svg>`;
+const S = 'fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"';
+const ICON = {
+  http: svg('<circle cx="8" cy="8" r="6.2"/><path d="M1.8 8h12.4M8 1.8c2 2 2 10.4 0 12.4M8 1.8c-2 2-2 10.4 0 12.4"/>', S),
+  tcp: svg('<path d="M5.5 1.8v3M10.5 1.8v3M3.8 4.8h8.4v2.6a4.2 4.2 0 0 1-8.4 0zM8 11.6v2.6"/>', S),
+  systemd: svg('<circle cx="8" cy="8" r="2.2"/><path d="M8 1.6v2M8 12.4v2M1.6 8h2M12.4 8h2M3.5 3.5l1.4 1.4M11.1 11.1l1.4 1.4M3.5 12.5l1.4-1.4M11.1 4.9l1.4-1.4"/>', S),
+  file_fresh: svg('<path d="M3.5 1.8h5.5l3.5 3.5v8.9H3.5z"/><path d="M9 1.8v3.5h3.5M8 8.2v2.4l1.6 1"/>', S),
+  command: svg('<rect x="1.8" y="2.8" width="12.4" height="10.4" rx="1.5"/><path d="m4.5 6.3 2 1.7-2 1.7M8.2 10h3.3"/>', S),
+  ok: svg('<path d="m3.2 8.4 3 3 6.6-6.8"/>', S),
+  degraded: svg('<path d="M8 2.2 14.2 13H1.8zM8 6.5v3M8 11.3v.1"/>', S),
+  failing: svg('<circle cx="8" cy="8" r="6"/><path d="m5.8 5.8 4.4 4.4M10.2 5.8l-4.4 4.4"/>', S),
+  recovered: svg('<path d="M2.6 8a5.4 5.4 0 1 0 1.8-4M2.4 1.8v2.8h2.8"/>', S),
+  paused: svg('<path d="M5.6 3.5v9M10.4 3.5v9"/>', S),
+  bell: svg('<path d="M8 2.2a3.7 3.7 0 0 0-3.7 3.7v2.5L3 10.8h10l-1.3-2.4V5.9A3.7 3.7 0 0 0 8 2.2zM6.6 13a1.5 1.5 0 0 0 2.8 0"/>', S),
+  muted: svg('<path d="M8 2.2a3.7 3.7 0 0 0-3.7 3.7v2.5L3 10.8h10l-1.3-2.4V5.9A3.7 3.7 0 0 0 8 2.2zM2.2 2.2l11.6 11.6"/>', S),
+  restart: svg('<path d="M13.2 8a5.2 5.2 0 1 1-1.6-3.8M13.4 1.9v2.8h-2.8"/>', S),
+  blocked: svg('<circle cx="8" cy="8" r="5.8"/><path d="m3.9 12.1 8.2-8.2"/>', S),
+  dot: svg('<circle cx="8" cy="8" r="2.4" fill="currentColor"/>', S),
+  key: svg('<circle cx="5" cy="10.5" r="2.7"/><path d="m7 8.6 5.8-5.8M11 4.6l1.6 1.6"/>', S),
+  arrow: svg('<path d="M3 8h9.5M9 4.5 12.5 8 9 11.5"/>', S),
+  clock: svg('<circle cx="8" cy="8" r="6.2"/><path d="M8 4.6V8l2.4 1.6"/>', S),
+  check: svg('<rect x="2" y="2" width="12" height="12" rx="2"/><path d="m5 8.2 2 2 4-4.4"/>', S),
+  note: svg('<path d="M3 3.5h10M3 8h10M3 12.5h6"/>', S),
+  play: '<path d="M4 2.7v10.6a.6.6 0 0 0 .92.5l8.2-5.3a.6.6 0 0 0 0-1L4.92 2.2a.6.6 0 0 0-.92.5z"/>',
+  pause: '<path d="M4 2.5h2.6v11H4zM9.4 2.5H12v11H9.4z"/>',
+};
+const MK = { alert: "bell", repeat: "bell", recovered: "recovered", suppressed: "muted", restart: "restart", restart_blocked: "blocked" };
+$("lg-alert").innerHTML = ICON.bell; $("lg-sup").innerHTML = ICON.muted; $("lg-rec").innerHTML = ICON.recovered;
+$("lg-rst").innerHTML = ICON.restart; $("lg-blk").innerHTML = ICON.blocked;
+const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+let D, T = 0, playing = false, speed = 1800, filter = "alerts", last = null;
+
+function fmt(t, withSec = false) {
+  const d = new Date((D.start + t) * 1000);
+  const hh = String(d.getUTCHours()).padStart(2, "0"), mm = String(d.getUTCMinutes()).padStart(2, "0");
+  return `${DAYS[d.getUTCDay()]} ${hh}:${mm}${withSec ? ":" + String(d.getUTCSeconds()).padStart(2, "0") : ""}`;
+}
+const dur = (s) => s >= 3600 ? `${+(s / 3600).toFixed(1)} h` : `${Math.round(s / 60)} min`;
+const pct = (t) => (100 * t / D.end).toFixed(3) + "%";
+
+function markerOf(e) {
+  if (e.type === "alert") return e.kind === "recovered" ? "recovered" : "alert";
+  if (e.type === "suppressed" || e.type === "restart" || e.type === "restart_blocked") return e.type;
+  return null;
+}
+
+function buildLanes() {
+  const box = $("lanes");
+  let html = "";
+  for (const c of D.checks) {
+    html += `<div class="lname">${ICON[c.type]}<span><b>${esc(c.id)}</b><small>${esc(c.type)} · ${esc(c.target)}</small></span></div>`;
+    html += `<div class="track" data-check="${esc(c.id)}">`;
+    for (const [a, b, st] of D.lanes[c.id]) html += `<div class="seg ${st}" data-a="${a}" style="left:${pct(a)};width:calc(${pct(Math.max(b - a, D.step))} + 1px)"></div>`;
+    for (const e of D.events) {
+      if (e.check !== c.id) continue;
+      const m = markerOf(e);
+      if (m) html += `<b class="mk ${m}" data-t="${e.t}" style="left:${pct(e.t)}">${ICON[MK[m]]}</b>`;
+    }
+    html += `<div class="cursor"></div></div>`;
+  }
+  html += `<div></div><div class="axis">`;
+  for (let t = 0; t <= D.end; t += 4 * 3600) html += `<span style="left:${pct(t)}">${fmt(t)}</span>`;
+  html += `</div>`;
+  box.innerHTML = html;
+  box.querySelectorAll(".track").forEach((tr) => {
+    tr.addEventListener("click", (ev) => {
+      const r = tr.getBoundingClientRect();
+      setT(Math.round(((ev.clientX - r.left) / r.width) * D.end / 30) * 30);
+    });
+  });
+}
+
+function stateAt(id, t) {
+  let cur = "ok";
+  for (const [a, , st] of D.lanes[id]) if (a <= t) cur = st;
+  return cur;
+}
+function detailAt(id, t) {
+  let d = "", since = 0;
+  for (const e of D.events) {
+    if (e.t > t) break;
+    if (e.check === id && e.detail !== undefined) { d = e.detail; since = e.t; }
+  }
+  return { d, since };
+}
+
+function render() {
+  $("scrub").value = T;
+  $("clock").textContent = fmt(T);
+  document.querySelectorAll(".track").forEach((tr) => {
+    tr.querySelector(".cursor").style.left = pct(T);
+    tr.querySelectorAll(".seg").forEach((s) => s.classList.toggle("future", +s.dataset.a > T));
+    tr.querySelectorAll(".mk").forEach((m) => m.classList.toggle("future", +m.dataset.t > T));
+  });
+  // state cards
+  $("now").innerHTML = D.checks.map((c) => {
+    const st = stateAt(c.id, T), { d } = detailAt(c.id, T);
+    const label = st === "paused" ? "stopped on request" : st;
+    return `<div class="st"><h3>${ICON[c.type]}${esc(c.id)}</h3><span class="pill ${st}">${ICON[st]}${label}</span>
+      <div class="d">${esc(d || "no change yet")}${c.restart ? `<br>restart: <code>${esc(c.restart)}</code>` : ""}</div></div>`;
+  }).join("");
+  // counts
+  const past = D.events.filter((e) => e.t <= T);
+  const n = (f) => past.filter(f).length;
+  const counts = [
+    ["bell", "var(--bad)", n((e) => e.type === "alert" && e.kind !== "recovered"), "alerts sent"],
+    ["muted", "var(--muted)", n((e) => e.type === "suppressed"), "duplicates suppressed"],
+    ["recovered", "var(--accent)", n((e) => e.type === "alert" && e.kind === "recovered"), "recovered messages"],
+    ["restart", "var(--violet)", `${n((e) => e.type === "restart")} / ${n((e) => e.type === "restart_blocked")}`, "restarts / blocked"],
+  ];
+  $("counts").innerHTML = counts.map(([i, col, v, l]) => `<div class="count"><span style="color:${col}">${ICON[i]}</span><span><b>${v}</b><small>${l}</small></span></div>`).join("");
+  // log
+  const rows = past.filter((e) => filter === "all" || markerOf(e) || e.type === "paused" || e.type === "resumed");
+  const lastT = rows.length ? rows[rows.length - 1].t : -1;
+  const head = `<thead><tr><th><span>${ICON.clock}Time</span></th><th><span>${ICON.check}Check</span></th><th><span>${ICON.dot}Event</span></th><th><span>${ICON.key}Key</span></th><th><span>${ICON.note}What happened</span></th></tr></thead>`;
+  const body = rows.slice().reverse().map((e) => {
+    const [tag, icon, key, msg] = describe(e);
+    return `<tr data-t="${e.t}" class="${e.t === lastT ? "latest" : ""}"><td class="t">${fmt(e.t)}</td><td>${esc(e.check)}</td><td><span class="tag ${tag}">${ICON[icon]}${esc(label(e))}</span></td><td>${key ? `<code>${esc(key)}</code>` : ""}</td><td class="msg">${msg}</td></tr>`;
+  }).join("");
+  $("log").innerHTML = head + `<tbody>${body || `<tr><td colspan="5" class="empty">Nothing yet. Press play or drag the slider.</td></tr>`}</tbody>`;
+  $("log").querySelectorAll("tbody tr[data-t]").forEach((tr) => tr.onclick = () => setT(+tr.dataset.t));
+}
+
+function label(e) {
+  if (e.type === "alert") return e.kind === "repeat" ? `repeat #${e.streak}` : e.kind === "recovered" ? "recovered" : `alert #${e.streak}`;
+  if (e.type === "restart_blocked") return "restart blocked";
+  if (e.type === "transition") return `${e.frm} → ${e.to}`;
+  if (e.type === "paused") return "stopped on request";
+  return e.type;
+}
+function describe(e) {
+  switch (e.type) {
+    case "alert": {
+      const first = esc(e.text.split("\n")[0]);
+      const sub = e.text.split("\n").slice(1, -1).map(esc).join(" · ");
+      return [e.kind === "recovered" ? "recovered" : e.kind, MK[e.kind] || "bell", e.key, `sent: <b>${first}</b>${sub ? " · " + sub : ""}`];
+    }
+    case "suppressed":
+      return ["suppressed", "muted", e.key, `same key cooling down (streak ${e.streak}); next allowed ${fmt(e.next_allowed)}`];
+    case "restart":
+      return ["restart", "restart", "", `ran <code>${esc(e.command.join(" "))}</code>, exit ${e.code}`];
+    case "restart_blocked":
+      return ["restart_blocked", "blocked", "", esc(e.reason)];
+    case "paused":
+      return ["paused", "paused", "", `${esc(e.detail)}: counted neither as failure nor as success`];
+    case "resumed":
+      return ["resumed", "ok", "", esc(e.detail)];
+    default:
+      return ["transition", e.to, "", esc(e.detail)];
+  }
+}
+
+function setT(t) { T = Math.max(0, Math.min(D.end, t)); render(); }
+function setPlaying(p) {
+  playing = p;
+  $("playicon").innerHTML = p ? ICON.pause : ICON.play;
+  $("playlabel").textContent = p ? "Pause" : "Play";
+  $("play").setAttribute("aria-label", p ? "Pause" : "Play");
+  if (p) { if (T >= D.end) T = 0; last = null; requestAnimationFrame(frame); }
+}
+function frame(ts) {
+  if (!playing) return;
+  if (last !== null) {
+    const nt = T + ((ts - last) / 1000) * speed;
+    T = Math.min(D.end, nt);
+    render();
+    if (T >= D.end) { setPlaying(false); return; }
+  }
+  last = ts;
+  requestAnimationFrame(frame);
+}
+const stops = () => [...new Set(D.events.filter((e) => markerOf(e) || e.type === "paused").map((e) => e.t))].sort((a, b) => a - b);
+
+async function init() {
+  try {
+    D = await (await fetch("timeline.json")).json();
+  } catch (err) {
+    $("lanes").outerHTML = `<p class="card err">Could not load timeline.json (${esc(err.message)}). Serve the docs folder over HTTP, e.g. <code>python -m http.server -d docs</code>.</p>`;
+    return;
+  }
+  $("scrub").max = D.end;
+  $("scrub").oninput = () => { setPlaying(false); setT(+$("scrub").value); };
+  $("play").onclick = () => setPlaying(!playing);
+  $("prev").onclick = () => { setPlaying(false); const s = stops().filter((t) => t < T); setT(s.length ? s[s.length - 1] : 0); };
+  $("next").onclick = () => { setPlaying(false); const s = stops().find((t) => t > T); setT(s ?? D.end); };
+  document.querySelectorAll(".spd").forEach((b) => b.onclick = () => {
+    speed = +b.dataset.speed;
+    document.querySelectorAll(".spd").forEach((x) => x.setAttribute("aria-pressed", String(x === b)));
+  });
+  document.querySelectorAll(".flt").forEach((b) => b.onclick = () => {
+    filter = b.dataset.f;
+    document.querySelectorAll(".flt").forEach((x) => x.setAttribute("aria-pressed", String(x === b)));
+    render();
+  });
+  const gaps = [...D.schedule, D.cap];
+  $("steps").innerHTML = `<span class="s">alert 1 at once</span>` + gaps.map((g, i) => `${ICON.arrow}<span class="s">+${dur(g)}${i === gaps.length - 1 ? " (cap, repeats)" : ""}</span>`).join("");
+  buildLanes();
+  const ht = location.hash.match(/t=(\d{1,2}):(\d{2})/);
+  setT(ht ? (+ht[1]) * 3600 + (+ht[2]) * 60 : 12 * 3600 + 7 * 60);
+}
+init();
+</script>
+</body>
+</html>
