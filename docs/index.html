@@ -262,7 +262,7 @@ function buildLanes() {
   const box = $("lanes");
   let html = "";
   for (const c of D.checks) {
-    html += `<div class="lname">${ICON[c.type]}<span><b>${esc(c.id)}</b><small>${esc(c.type)} · ${esc(c.target)}</small></span></div>`;
+    html += `<div class="lname">${ICON[c.type]}<span><b>${esc(c.id)}</b><small title="${esc(c.type)} · ${esc(c.target)}">${esc(c.type)} · ${esc(c.target)}</small></span></div>`;
     html += `<div class="track" data-check="${esc(c.id)}">`;
     for (const [a, b, st] of D.lanes[c.id]) html += `<div class="seg ${st}" data-a="${a}" style="left:${pct(a)};width:calc(${pct(Math.max(b - a, D.step))} + 1px)"></div>`;
     for (const e of D.events) {
