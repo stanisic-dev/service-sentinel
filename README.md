@@ -1,6 +1,25 @@
+<!-- service-sentinel · README styled per stanisic-dev README-STYLE.md -->
+<p align="center">
+  <a href="https://stanisic-dev.github.io/service-sentinel/">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="docs/media/banner-dark.png">
+      <source media="(prefers-color-scheme: light)" srcset="docs/media/banner-light.png">
+      <img alt="service-sentinel — A watchdog that alerts smart and heals safely" src="docs/media/banner-dark.png" width="100%">
+    </picture>
+  </a>
+</p>
+
+<p align="center">
+  <a href="https://github.com/stanisic-dev/service-sentinel/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/stanisic-dev/service-sentinel/actions/workflows/ci.yml/badge.svg"></a>
+  <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-2ea44f?style=flat-square"></a>
+  <a href="https://github.com/stanisic-dev/service-sentinel/commits/main"><img alt="Version" src="https://img.shields.io/badge/version-0.1.0-ff8a3d?style=flat-square"></a>
+  <a href="https://github.com/stanisic-dev/service-sentinel"><img alt="Python" src="https://img.shields.io/badge/Python-3.11%2B-3776ab?style=flat-square&logo=python&logoColor=white"></a>
+  <a href="https://stanisic-dev.github.io/service-sentinel/"><img alt="Live demo" src="https://img.shields.io/badge/demo-live-ff5a1f?style=flat-square&logo=googlechrome&logoColor=white"></a>
+</p>
+
 # service-sentinel
 
-[![CI](https://github.com/stanisic-dev/service-sentinel/actions/workflows/ci.yml/badge.svg)](https://github.com/stanisic-dev/service-sentinel/actions/workflows/ci.yml)
+**A watchdog that alerts smart and heals safely**
 
 A small watchdog for a fleet of services. You describe checks in YAML: an HTTP endpoint, a TCP port, a systemd
 unit, the age of a file, or any command. Each check walks a state machine (ok → degraded → failing → recovered →
@@ -8,7 +27,11 @@ ok), sends alerts on a back-off that grows with every repeat, keys its cooldown 
 state, can restart what it watches within a limit, and shows everything on a local JSON endpoint. One dependency
 (PyYAML), standard library for the rest, and every clock, socket and shell call can be swapped out in tests.
 
-**Live demo:** https://stanisic-dev.github.io/service-sentinel/ — 32 hours of a scripted incident replayed: an API
+<p align="center">
+  <a href="https://stanisic-dev.github.io/service-sentinel/"><img alt="Open the live demo" src="https://img.shields.io/badge/%E2%96%B6%20%20Live%20demo-stanisic--dev.github.io%2Fservice--sentinel-ff5a1f?style=for-the-badge"></a>
+</p>
+
+32 hours of a scripted incident replayed: an API
 that flaps, hangs and gets restarted, a worker stopped for maintenance and later crashed, an export file that goes
 stale, a disk that fills up. The timeline was recorded by running this engine against a fake world on a fake clock.
 
@@ -134,6 +157,62 @@ for _ in range(5):
     now[0] += 60
 ```
 
+## Architecture
+
+```mermaid
+flowchart LR
+  CFG["sentinel.yaml"] --> EN["engine.py"]
+  EN --> CH["checks.py<br/>HTTP · TCP · systemd · file age · command"]
+  CH --> SM["state.py<br/>state machine per check"]
+  SM --> AL["alerts.py<br/>back-off · stable dedup keys"]
+  AL --> NO["notify.py"]
+  SM --> RS["restart.py<br/>guarded restarts"]
+  SM --> STO["store.py / status.py"]
+```
+
+
+## Tech stack
+
+- Python 3.11+, PyYAML
+- systemd integration (unit checks and guarded restarts)
+- pytest + pytest-cov + ruff
+- GitHub Actions, GitHub Pages replay demo
+
+
+## Project structure
+
+```text
+examples/sentinel.yaml
+pyproject.toml
+sentinel/__init__.py
+sentinel/alerts.py
+sentinel/checks.py
+sentinel/cli.py
+sentinel/config.py
+sentinel/engine.py
+sentinel/notify.py
+sentinel/restart.py
+sentinel/state.py
+sentinel/status.py
+sentinel/store.py
+tests/conftest.py
+tests/test_checks_config.py
+tests/test_cli.py
+tests/test_engine.py
+tests/test_state_alerts.py
+tools/record_demo.py
+docs/            the browser demo, served by GitHub Pages
+```
+
+
+## Testing
+
+78 pytest tests for every check type, the state machine, alert back-off and dedup, guarded restarts and the CLI.
+
+```bash
+pytest
+```
+
 ## Limits
 
 - One process, one thread for the checks. A slow check delays the others by up to its timeout; keep timeouts
@@ -144,6 +223,17 @@ for _ in range(5):
 - `systemd` checks call `systemctl is-active`; other init systems need a `command` check.
 - The status endpoint has no authentication. It binds to 127.0.0.1 by default; keep it there.
 
+## Contributing
+
+Issues and pull requests are welcome. Please keep changes small and run the tests before opening a PR; a bug report with a failing input is the most useful thing you can send me.
+
 ## License
 
 MIT
+
+---
+
+<p align="center">
+  <a href="https://github.com/stanisic-dev"><img alt="stanisic-dev" src="docs/media/banner-mark.svg" width="28" height="28"></a><br>
+  <sub>Part of the <a href="https://github.com/stanisic-dev"><b>stanisic-dev</b></a> portfolio · built by Stanišić in Belgrade · <a href="mailto:stanisic.dev@gmail.com">stanisic.dev@gmail.com</a></sub>
+</p>
