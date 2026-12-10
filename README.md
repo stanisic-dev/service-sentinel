@@ -170,14 +170,12 @@ flowchart LR
   SM --> STO["store.py / status.py"]
 ```
 
-
 ## Tech stack
 
 - Python 3.11+, PyYAML
 - systemd integration (unit checks and guarded restarts)
 - pytest + pytest-cov + ruff
 - GitHub Actions, GitHub Pages replay demo
-
 
 ## Project structure
 
@@ -203,7 +201,6 @@ tests/test_state_alerts.py
 tools/record_demo.py
 docs/            the browser demo, served by GitHub Pages
 ```
-
 
 ## Testing
 
